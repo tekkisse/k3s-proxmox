@@ -75,6 +75,11 @@ public class ScriptSyntaxTests
         }, "x", 1));
 
         Assert.NotNull(new CephOptions { UserKey = "key = " + key }.UserKeyProblem());
+        // AES-256 key (type 2, 32-byte secret) as created by newer Ceph releases: valid cephx, but unusable by the kernel client.
+        var raw2 = new byte[44];
+        raw2[0] = 2;
+        raw2[10] = 32;
+        Assert.Contains("type 2", new CephOptions { UserKey = Convert.ToBase64String(raw2) }.UserKeyProblem());
         Assert.NotNull(new CephOptions { UserKey = "AQBexample==" }.UserKeyProblem());
         Assert.NotNull(new CephOptions { UserKey = "" }.UserKeyProblem());
     }

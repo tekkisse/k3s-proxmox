@@ -116,6 +116,10 @@ public class CephOptions
         try { raw = Convert.FromBase64String(key); }
         catch (FormatException) { return "Ceph:UserKey is not valid base64. Use the output of `ceph auth get-key client.<user>` exactly."; }
         // cephx key: u16 type (1 = AES), u32+u32 creation time, u16 secret length, secret.
+        if (raw.Length >= 12 && BitConverter.ToUInt16(raw, 0) == 2 && BitConverter.ToUInt16(raw, 10) == raw.Length - 12)
+            return "Ceph:UserKey is a new-style AES-256 cephx key (type 2). The kernel rbd client on the nodes only " +
+                   "supports AES keys (type 1), so volumes would be created but never mount. Give the Ceph user an AES key " +
+                   "(see README \"Ceph storage\") and use that.";
         if (raw.Length < 12 || BitConverter.ToUInt16(raw, 0) != 1 || BitConverter.ToUInt16(raw, 10) != raw.Length - 12)
             return $"Ceph:UserKey ({key.Length} characters) is not a cephx key. Use the output of `ceph auth get-key client.<user>` " +
                    "(usually 40 characters ending in ==), not the whole keyring entry.";
