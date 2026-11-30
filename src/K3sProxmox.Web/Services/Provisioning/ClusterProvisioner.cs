@@ -278,13 +278,20 @@ public class ClusterProvisioner(
         {
             await EnsureVmsAsync(cluster, pending, log, ct);
 
+            // Names are re-used (agent-0 comes back as agent-0), so clear anything the server still remembers
+            // under these names; a leftover node-password secret makes the new agent's registration fail.
+            foreach (var n in pending)
+                await ssh.RunScriptAsync(firstTarget, $"Clearing any stale registration for {n.Name}",
+                    K3sScripts.ForgetNode(n.Name), log, ct, logOutput: false);
+
             var ctx = BuildContext(cluster);
             await ForEachParallelAsync(pending, async n =>
             {
                 var target = Target(cluster, n);
                 await ssh.WaitForSshAsync(target, TimeSpan.FromMinutes(10), log, ct);
                 await ssh.RunScriptAsync(target, "Preparing node", K3sScripts.PrepareNode(), log, ct);
-                await ssh.RunScriptAsync(target, "Joining k3s agent", K3sScripts.InstallAgent(ctx, n.Name, n.IpAddress!), log, ct);
+                await ssh.RunScriptAsync(target, "Joining k3s agent", K3sScripts.InstallAgent(ctx, n.Name, n.IpAddress!), log, ct,
+                    timeout: TimeSpan.FromMinutes(10));
             }, ct);
 
             await ssh.RunScriptAsync(firstTarget, "Waiting for nodes to become Ready",

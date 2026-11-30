@@ -12,7 +12,7 @@ public class ScriptSyntaxTests
 
     public static TheoryData<string> Scripts() => new()
     {
-        "prepare", "server0", "server1", "agent", "helm", "cilium", "wait", "argocd", "apply", "drain", "list",
+        "prepare", "server0", "server1", "agent", "helm", "cilium", "wait", "argocd", "apply", "drain", "list", "forget",
     };
 
     [Theory]
@@ -34,6 +34,7 @@ public class ScriptSyntaxTests
                 [new StandardAppOptions { Key = "x", RepoUrl = "https://c.example.com", Chart = "x", HelmValues = "a: 1\n" }])),
             "drain" => K3sScripts.DrainAndDeleteNode("a0"),
             "list" => K3sScripts.ListNodes(),
+            "forget" => K3sScripts.ForgetNode("a0"),
             _ => throw new ArgumentOutOfRangeException(nameof(name)),
         };
 

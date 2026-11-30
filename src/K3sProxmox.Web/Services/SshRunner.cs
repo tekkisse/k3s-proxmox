@@ -62,7 +62,21 @@ public class SshRunner(ILogger<SshRunner> logger) : ISshRunner
         {
             using var cmd = client.CreateCommand(remote);
             cmd.CommandTimeout = timeout ?? TimeSpan.FromMinutes(20);
-            await cmd.ExecuteAsync(ct);
+            try
+            {
+                await cmd.ExecuteAsync(ct);
+            }
+            catch (SshOperationTimeoutException)
+            {
+                // SSH.NET's message embeds the full command line, which carries the script (and its secrets).
+                try
+                {
+                    foreach (var line in Tail(cmd.Result ?? "", 20)) log($"  {line}");
+                    foreach (var line in Tail(cmd.Error ?? "", 20)) log($"  ! {line}");
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException) { /* partial output unavailable */ }
+                throw new RemoteCommandException($"'{description}' on {target.Host} timed out after {cmd.CommandTimeout}.");
+            }
 
             var stdout = cmd.Result ?? "";
             var stderr = cmd.Error ?? "";

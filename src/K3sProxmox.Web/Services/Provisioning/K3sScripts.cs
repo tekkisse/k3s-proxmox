@@ -104,10 +104,48 @@ public static class K3sScripts
         sb.AppendLine($"node-name: \"{nodeName}\"");
         sb.AppendLine($"node-ip: \"{nodeIp}\"");
         sb.AppendLine("EOF");
-        sb.AppendLine($"curl -sSfL --retry 5 --retry-delay 3 --retry-all-errors https://get.k3s.io | INSTALL_K3S_VERSION='{c.K3sVersion}' sh -s - agent");
+        // Install without starting: `systemctl start` on a k3s agent blocks until it has registered with the
+        // server, which hangs indefinitely when registration keeps failing. Start it asynchronously and wait
+        // with a bounded timeout, printing the agent's own log on failure so the reason is visible.
+        sb.AppendLine($"curl -sSfL --retry 5 --retry-delay 3 --retry-all-errors https://get.k3s.io | INSTALL_K3S_VERSION='{c.K3sVersion}' INSTALL_K3S_SKIP_START=true sh -s - agent");
+        sb.AppendLine("systemctl enable k3s-agent >/dev/null 2>&1");
+        sb.AppendLine("systemctl restart --no-block k3s-agent");
+        sb.Append($$"""
+            for i in $(seq 1 {{AgentStartTimeoutSeconds / 5}}); do
+              [ "$(systemctl is-active k3s-agent || true)" = active ] && break
+              sleep 5
+            done
+            state=$(systemctl is-active k3s-agent || true)
+            if [ "$state" != active ]; then
+              {
+                echo "--- last k3s-agent log lines on $(hostname) ---"
+                journalctl -u k3s-agent -n 40 --no-pager -o cat 2>/dev/null || true
+                echo "--- connectivity to {{c.FirstServerIp}}:6443 ---"
+                curl -sk -m 5 -o /dev/null -w '%{http_code}\n' "https://{{c.FirstServerIp}}:6443/ping" || echo "cannot reach https://{{c.FirstServerIp}}:6443"
+                if journalctl -u k3s-agent --no-pager 2>/dev/null | grep -q 'Node password rejected'; then
+                  echo "Hint: a node named {{nodeName}} is already known to the cluster with a different password."
+                fi
+                echo "k3s-agent on $(hostname) did not become ready within {{AgentStartTimeoutSeconds}}s (state: $state)"
+              } >&2
+              exit 1
+            fi
+
+            """);
         sb.AppendLine("echo \"k3s agent running on $(hostname)\"");
         return sb.ToString();
     }
+
+    private const int AgentStartTimeoutSeconds = 300;
+
+    /// <summary>
+    /// Removes any Kubernetes node object and k3s node-password secret left under this name (e.g. by a VM that
+    /// was destroyed without being drained). Otherwise a new VM re-using the name is rejected by the server
+    /// ("Node password rejected") and never registers.
+    /// </summary>
+    public static string ForgetNode(string nodeName) => Kubeconfig + $"""
+        kubectl delete node '{nodeName}' --ignore-not-found --wait=false
+        kubectl -n kube-system delete secret '{nodeName}.node-password.k3s' --ignore-not-found
+        """;
 
     public static string InstallHelm(ClusterInstallContext c) => $"""
         if ! command -v helm >/dev/null 2>&1; then
