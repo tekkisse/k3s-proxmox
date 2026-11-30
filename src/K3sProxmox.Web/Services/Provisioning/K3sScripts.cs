@@ -69,11 +69,18 @@ public static class K3sScripts
         fi
         command -v curl >/dev/null || (apt-get update -qq && apt-get install -y -qq curl)
         # Guest agent: lets Proxmox show node IPs and run `qm guest exec` for troubleshooting. Optional.
+        # Fresh cloud images run unattended-upgrades on first boot, so wait for the dpkg lock instead of failing.
         if ! command -v qemu-ga >/dev/null; then
-          (apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq qemu-guest-agent) >/dev/null 2>&1 \
-            || echo "Could not install qemu-guest-agent (continuing)"
+          if ! out=$(apt-get -o DPkg::Lock::Timeout=300 update -qq 2>&1 \
+               && DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y -qq qemu-guest-agent 2>&1); then
+            echo "Could not install qemu-guest-agent (continuing):"; echo "$out" | tail -n 5
+          fi
         fi
-        systemctl start qemu-guest-agent >/dev/null 2>&1 || true
+        if command -v qemu-ga >/dev/null; then
+          systemctl enable --now qemu-guest-agent >/dev/null 2>&1 || true
+          systemctl is-active --quiet qemu-guest-agent && echo "qemu-guest-agent running" \
+            || echo "qemu-guest-agent installed but not running: $(systemctl status qemu-guest-agent --no-pager 2>&1 | tail -n 3)"
+        fi
         echo "node prepared: $(hostname)"
         """;
 
