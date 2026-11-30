@@ -107,22 +107,31 @@ public class CephOptions
     /// </summary>
     public string CleanUserKey => UserKey.Trim().Trim('"', '\'').Trim();
 
-    /// <summary>Returns why the key is not a valid cephx key, or null when it is.</summary>
+    /// <summary>cephx key type: 1 = aes (legacy), 2 = aes256k (Ceph 19.2.6 / 20.2.4+); null when the key is malformed.</summary>
+    public int? UserKeyType()
+    {
+        byte[] raw;
+        try { raw = Convert.FromBase64String(CleanUserKey); }
+        catch (FormatException) { return null; }
+        // cephx key: u16 type, u32+u32 creation time, u16 secret length, secret.
+        if (raw.Length < 12 || BitConverter.ToUInt16(raw, 10) != raw.Length - 12) return null;
+        var type = BitConverter.ToUInt16(raw, 0);
+        return type is 1 or 2 ? type : null;
+    }
+
+    /// <summary>
+    /// The kernel rbd client only understands aes256k keys from Linux 7.0; nodes must run such a kernel.
+    /// </summary>
+    public bool RequiresAes256kKernel => UserKeyType() == 2;
+
+    /// <summary>Returns why the key is not a usable cephx key, or null when it is.</summary>
     public string? UserKeyProblem()
     {
         var key = CleanUserKey;
         if (key.Length == 0) return "Ceph:UserKey is empty.";
-        byte[] raw;
-        try { raw = Convert.FromBase64String(key); }
-        catch (FormatException) { return "Ceph:UserKey is not valid base64. Use the output of `ceph auth get-key client.<user>` exactly."; }
-        // cephx key: u16 type (1 = AES), u32+u32 creation time, u16 secret length, secret.
-        if (raw.Length >= 12 && BitConverter.ToUInt16(raw, 0) == 2 && BitConverter.ToUInt16(raw, 10) == raw.Length - 12)
-            return "Ceph:UserKey is a new-style AES-256 cephx key (type 2). The kernel rbd client on the nodes only " +
-                   "supports AES keys (type 1), so volumes would be created but never mount. Give the Ceph user an AES key " +
-                   "(see README \"Ceph storage\") and use that.";
-        if (raw.Length < 12 || BitConverter.ToUInt16(raw, 0) != 1 || BitConverter.ToUInt16(raw, 10) != raw.Length - 12)
+        if (UserKeyType() is null)
             return $"Ceph:UserKey ({key.Length} characters) is not a cephx key. Use the output of `ceph auth get-key client.<user>` " +
-                   "(usually 40 characters ending in ==), not the whole keyring entry.";
+                   "exactly (40 characters starting AQ, or 60 starting Ag), not the whole keyring entry.";
         return null;
     }
 

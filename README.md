@@ -127,7 +127,7 @@ any Proxmox node:
 
 ```bash
 # Dedicated pool for Kubernetes volumes (keeps them apart from VM disks; not added as Proxmox storage)
-pveceph pool create k8s --application rbd
+pveceph pool create k8s --application rbd --pg_autoscale_mode on
 
 # Ceph client restricted to that pool
 ceph auth get-or-create client.kubernetes mon 'profile rbd' osd 'profile rbd pool=k8s' mgr 'profile rbd pool=k8s'
@@ -137,17 +137,13 @@ ceph mon dump                      # monitor addresses -> Ceph:Monitors (use the
 ceph auth get-key client.kubernetes  # -> Ceph:UserKey
 ```
 
-* **Key type:** newer Ceph releases create AES-256 keys (60 characters, starting `Ag`). The kernel RBD client
-  in the node VMs only accepts the older AES keys (40 characters, starting `AQ`); with an AES-256 key volumes are
-  created but every mount fails with `failed to add secret ... (22) Invalid argument`. The app refuses such a key.
-  To give the user an AES key instead:
-
-  ```bash
-  KEY=$(python3 -c 'import os,struct,time,base64; print(base64.b64encode(struct.pack("<HIIH",1,int(time.time()),0,16)+os.urandom(16)).decode())')
-  printf '[client.kubernetes]\n\tkey = %s\n\tcaps mgr = "profile rbd pool=k8s"\n\tcaps mon = "profile rbd"\n\tcaps osd = "profile rbd pool=k8s"\n' "$KEY" > /root/k.keyring
-  ceph auth import -i /root/k.keyring && rm /root/k.keyring
-  ceph auth get-key client.kubernetes; echo   # 40 characters, starts with AQ
-  ```
+* **Key type and node kernel:** Ceph 19.2.6 / 20.2.4 and later create `aes256k` keys (60 characters, starting
+  `Ag`), and once migrated the monitors accept only those (`ceph mon dump | grep cipher`). The kernel RBD client
+  in the node VMs can use an `aes256k` key only on **Linux 7.0 or newer**; on older kernels volumes are created but
+  every mount fails with `failed to add secret ... (22) Invalid argument`. So with an `aes256k` key, build the VM
+  template from an image with a 7.0+ kernel (e.g. Ubuntu 26.04; check `uname -r`). The app detects the key type
+  and stops at "Preparing node" with a clear message if a node's kernel is too old.
+  Older Ceph clusters that still issue legacy `aes` keys (40 characters, starting `AQ`) work with any kernel.
 
 * **Network:** the VMs mount volumes with the kernel RBD client, so every node VM must reach the Ceph
   *public* network: the monitors (6789/3300) **and every OSD** (6800-7300). If Ceph's public network is a

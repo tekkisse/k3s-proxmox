@@ -127,7 +127,7 @@ public class ClusterProvisioner(
         {
             var target = Target(cluster, n);
             await ssh.WaitForSshAsync(target, TimeSpan.FromMinutes(10), log, ct);
-            await ssh.RunScriptAsync(target, "Preparing node", K3sScripts.PrepareNode(_ceph.Enabled), log, ct);
+            await ssh.RunScriptAsync(target, "Preparing node", K3sScripts.PrepareNode(_ceph.Enabled, _ceph.RequiresAes256kKernel), log, ct);
         }, ct);
 
         await ssh.RunScriptAsync(Target(cluster, first), "Installing k3s (first server)",
@@ -306,7 +306,7 @@ public class ClusterProvisioner(
             {
                 var target = Target(cluster, n);
                 await ssh.WaitForSshAsync(target, TimeSpan.FromMinutes(10), log, ct);
-                await ssh.RunScriptAsync(target, "Preparing node", K3sScripts.PrepareNode(_ceph.Enabled), log, ct);
+                await ssh.RunScriptAsync(target, "Preparing node", K3sScripts.PrepareNode(_ceph.Enabled, _ceph.RequiresAes256kKernel), log, ct);
                 await ssh.RunScriptAsync(target, "Joining k3s agent", K3sScripts.InstallAgent(ctx, n.Name, n.IpAddress!), log, ct,
                     timeout: TimeSpan.FromMinutes(10));
             }, ct);

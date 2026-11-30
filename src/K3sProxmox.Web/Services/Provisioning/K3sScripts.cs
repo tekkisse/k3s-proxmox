@@ -28,7 +28,23 @@ public static class K3sScripts
 {
     private const string Kubeconfig = "export KUBECONFIG=/etc/rancher/k3s/k3s.yaml\nexport PATH=$PATH:/usr/local/bin\n";
 
-    public static string PrepareNode(bool ceph = false) => PrepareNodeBase + (ceph ? "\n" + LoadRbdModule : "");
+    /// <param name="ceph">Load the rbd module and check the CPU for ceph-csi.</param>
+    /// <param name="aes256kKey">The Ceph key is aes256k: the kernel client needs Linux 7.0+ to use it.</param>
+    public static string PrepareNode(bool ceph = false, bool aes256kKey = false) =>
+        PrepareNodeBase + (ceph ? "\n" + LoadRbdModule : "") + (ceph && aes256kKey ? RequireAes256kKernel : "");
+
+    private const string RequireAes256kKernel = """
+        kver=$(uname -r); kmaj=${kver%%.*}
+        if [ "$kmaj" -lt 7 ] 2>/dev/null; then
+          {
+            echo "Kernel $kver on $(hostname) cannot mount Ceph volumes with an aes256k key (needs Linux 7.0 or newer)."
+            echo "Build the VM template from an image with a 7.0+ kernel (e.g. Ubuntu 26.04), see README \"Ceph storage\"."
+          } >&2
+          exit 1
+        fi
+        echo "kernel $kver supports aes256k Ceph keys"
+
+        """;
 
     /// <summary>ceph-csi maps RBD images with the kernel client; the module may live in linux-modules-extra.</summary>
     private const string LoadRbdModule = """

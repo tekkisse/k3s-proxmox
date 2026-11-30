@@ -30,7 +30,7 @@ public class ScriptSyntaxTests
     public static TheoryData<string> Scripts() => new()
     {
         "prepare", "server0", "server1", "agent", "helm", "cilium", "wait", "argocd", "apply", "drain", "list", "forget",
-        "prepare-ceph", "server0-ceph", "ceph", "ceph-ns", "release",
+        "prepare-ceph", "prepare-ceph-aes256k", "server0-ceph", "ceph", "ceph-ns", "release",
     };
 
     [Fact]
@@ -75,11 +75,17 @@ public class ScriptSyntaxTests
         }, "x", 1));
 
         Assert.NotNull(new CephOptions { UserKey = "key = " + key }.UserKeyProblem());
-        // AES-256 key (type 2, 32-byte secret) as created by newer Ceph releases: valid cephx, but unusable by the kernel client.
+        Assert.False(ok.RequiresAes256kKernel);
+        // aes256k key (type 2, 32-byte secret) as created by newer Ceph releases: valid, but nodes need Linux 7.0+.
         var raw2 = new byte[44];
         raw2[0] = 2;
         raw2[10] = 32;
-        Assert.Contains("type 2", new CephOptions { UserKey = Convert.ToBase64String(raw2) }.UserKeyProblem());
+        var aes256k = new CephOptions { UserKey = Convert.ToBase64String(raw2) };
+        Assert.Equal(60, aes256k.CleanUserKey.Length);
+        Assert.Null(aes256k.UserKeyProblem());
+        Assert.True(aes256k.RequiresAes256kKernel);
+        Assert.Contains("needs Linux 7.0", K3sScripts.PrepareNode(ceph: true, aes256kKey: true));
+        Assert.DoesNotContain("needs Linux 7.0", K3sScripts.PrepareNode(ceph: true));
         Assert.NotNull(new CephOptions { UserKey = "AQBexample==" }.UserKeyProblem());
         Assert.NotNull(new CephOptions { UserKey = "" }.UserKeyProblem());
     }
@@ -105,6 +111,7 @@ public class ScriptSyntaxTests
             "list" => K3sScripts.ListNodes(),
             "forget" => K3sScripts.ForgetNode("a0"),
             "prepare-ceph" => K3sScripts.PrepareNode(ceph: true),
+            "prepare-ceph-aes256k" => K3sScripts.PrepareNode(ceph: true, aes256kKey: true),
             "server0-ceph" => K3sScripts.InstallFirstServer(Ctx with { DisableLocalStorage = true }, "n0", "10.20.0.100"),
             "ceph" => K3sScripts.InstallCephCsi(Ceph, "team-dev", 2),
             "ceph-ns" => K3sScripts.InstallCephCsi(CephNs, "c", 1),
