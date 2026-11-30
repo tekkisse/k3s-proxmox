@@ -63,6 +63,13 @@ public class ProxmoxOptions
     /// <summary>Cloud-init default user (must have passwordless sudo, true for Ubuntu/Debian cloud images).</summary>
     public string CiUser { get; set; } = "ubuntu";
 
+    /// <summary>
+    /// Proxmox CPU type for node VMs. The old default (kvm64) lacks x86-64-v2, which many images need
+    /// (e.g. ceph-csi crashes with "CPU does not support x86-64-v2"). x86-64-v2-AES still live-migrates between
+    /// different host CPUs; "host" is fastest but only migrates between identical CPUs. Empty keeps the template's.
+    /// </summary>
+    public string CpuType { get; set; } = "x86-64-v2-AES";
+
     public int TaskTimeoutSeconds { get; set; } = 900;
 }
 
