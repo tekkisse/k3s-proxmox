@@ -68,6 +68,12 @@ public static class K3sScripts
           exit 1
         fi
         command -v curl >/dev/null || (apt-get update -qq && apt-get install -y -qq curl)
+        # Guest agent: lets Proxmox show node IPs and run `qm guest exec` for troubleshooting. Optional.
+        if ! command -v qemu-ga >/dev/null; then
+          (apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq qemu-guest-agent) >/dev/null 2>&1 \
+            || echo "Could not install qemu-guest-agent (continuing)"
+        fi
+        systemctl start qemu-guest-agent >/dev/null 2>&1 || true
         echo "node prepared: $(hostname)"
         """;
 
@@ -351,7 +357,30 @@ public static class K3sScripts
               - discard
             __MANIFEST_EOF__
             helm upgrade --install ceph-csi-rbd ceph-csi/ceph-csi-rbd --version '{{ceph.ChartVersion}}' \
-              --namespace {{ns}} -f /root/ceph-csi-values.yaml --wait --timeout 10m
+              --namespace {{ns}} -f /root/ceph-csi-values.yaml --timeout 5m
+
+            # Wait ourselves (not helm --wait) so a stuck pod is reported with its reason instead of "context deadline exceeded".
+            ceph_diag() {
+              {
+                echo "--- ceph-csi pods ---"
+                kubectl -n {{ns}} get pods -o wide
+                for p in $(kubectl -n {{ns}} get pods --no-headers 2>/dev/null | awk '{split($2,r,"/"); if (r[1]!=r[2] || $3!="Running") print $1}'); do
+                  echo "--- $p ---"
+                  kubectl -n {{ns}} get pod "$p" -o jsonpath='{range .status.containerStatuses[*]}{.name}{": "}{.state}{"\n"}{end}'
+                  kubectl -n {{ns}} describe pod "$p" | sed -n '/^Events:/,$p' | tail -n 12
+                  kubectl -n {{ns}} logs "$p" --all-containers --tail=15 2>/dev/null | tail -n 30 || true
+                done
+                echo "--- recent warnings ---"
+                kubectl -n {{ns}} get events --field-selector type=Warning --sort-by=.lastTimestamp 2>/dev/null | tail -n 15
+              } >&2
+            }
+            for r in $(kubectl -n {{ns}} get deploy,ds -o name); do
+              if ! kubectl -n {{ns}} rollout status "$r" --timeout=10m; then
+                echo "ceph-csi component $r did not become ready" >&2
+                ceph_diag
+                exit 1
+              fi
+            done
 
             # Prove the Ceph connection and credentials work with a throw-away volume.
             kubectl -n {{ns}} delete pvc ceph-smoke-test --ignore-not-found --wait=true
@@ -371,6 +400,7 @@ public static class K3sScripts
               {
                 kubectl -n {{ns}} describe pvc ceph-smoke-test | tail -n 15
                 kubectl -n {{ns}} logs deploy/ceph-csi-rbd-provisioner -c csi-rbdplugin --tail=20 2>/dev/null || true
+                ceph_diag
                 echo "Ceph test volume was not provisioned: check monitors ({{string.Join(", ", ceph.Monitors)}}) are reachable from the VMs, and the pool/user/key"
               } >&2
               kubectl -n {{ns}} delete pvc ceph-smoke-test --wait=false || true
