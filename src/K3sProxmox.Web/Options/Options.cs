@@ -65,10 +65,10 @@ public class ProxmoxOptions
 
     /// <summary>
     /// Proxmox CPU type for node VMs. The old default (kvm64) lacks x86-64-v2, which many images need
-    /// (e.g. ceph-csi crashes with "CPU does not support x86-64-v2"). x86-64-v2-AES still live-migrates between
+    /// (the ceph-csi image needs x86-64-v3). x86-64-v3 needs Haswell/Zen or newer hosts and still live-migrates between
     /// different host CPUs; "host" is fastest but only migrates between identical CPUs. Empty keeps the template's.
     /// </summary>
-    public string CpuType { get; set; } = "x86-64-v2-AES";
+    public string CpuType { get; set; } = "x86-64-v3";
 
     public int TaskTimeoutSeconds { get; set; } = 900;
 }

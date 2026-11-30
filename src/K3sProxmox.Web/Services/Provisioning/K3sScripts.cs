@@ -32,6 +32,17 @@ public static class K3sScripts
 
     /// <summary>ceph-csi maps RBD images with the kernel client; the module may live in linux-modules-extra.</summary>
     private const string LoadRbdModule = """
+        # The ceph-csi image is built for x86-64-v3; on older vCPU types it dies with "CPU does not support x86-64-v3".
+        if ld=$(ls /lib64/ld-linux-x86-64.so.2 2>/dev/null) && "$ld" --help 2>/dev/null | grep -q 'x86-64-v3'; then
+          if ! "$ld" --help | grep -q 'x86-64-v3 (supported'; then
+            {
+              echo "This VM's CPU does not support x86-64-v3, which the ceph-csi image requires."
+              echo "Set PROXMOX_CPU_TYPE=x86-64-v3 (or host) in .env, rebuild the app and recreate the cluster."
+              echo "CPU: $(grep -m1 'model name' /proc/cpuinfo)"
+            } >&2
+            exit 1
+          fi
+        fi
         if ! modprobe rbd 2>/dev/null; then
           apt-get update -qq
           DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "linux-modules-extra-$(uname -r)"

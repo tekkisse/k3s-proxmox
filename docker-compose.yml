@@ -114,7 +114,7 @@ services:
       Proxmox__Storage: ${PROXMOX_STORAGE:-local-lvm}
       Proxmox__Bridge: ${PROXMOX_BRIDGE:-vmbr0}
       Proxmox__Pool: ${PROXMOX_POOL:-}
-      Proxmox__CpuType: ${PROXMOX_CPU_TYPE:-x86-64-v2-AES}
+      Proxmox__CpuType: ${PROXMOX_CPU_TYPE:-x86-64-v3}
 
       Ceph__Enabled: ${CEPH_ENABLED:-false}
       Ceph__ClusterId: ${CEPH_CLUSTER_ID:-}
