@@ -96,6 +96,8 @@ public class ClusterProvisioner(
         if (_ceph.Enabled && (string.IsNullOrWhiteSpace(_ceph.ClusterId) || string.IsNullOrWhiteSpace(_ceph.UserKey) ||
                               !_ceph.Monitors.Any(m => !string.IsNullOrWhiteSpace(m))))
             throw new InvalidOperationException("Ceph:Enabled is true but Ceph:ClusterId, Ceph:Monitors or Ceph:UserKey is not set.");
+        if (_ceph.Enabled && _ceph.UserKeyProblem() is { } keyProblem)
+            throw new InvalidOperationException(keyProblem);
 
         await EnsureSecretsAsync(cluster, ct);
 

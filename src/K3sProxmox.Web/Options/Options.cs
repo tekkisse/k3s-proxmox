@@ -101,6 +101,27 @@ public class CephOptions
     /// <summary>The client's cephx key (`ceph auth get-key client.kubernetes`).</summary>
     public string UserKey { get; set; } = "";
 
+    /// <summary>
+    /// The key without stray whitespace, CR (Windows .env files) or quotes. The kernel rbd client rejects anything
+    /// extra with "failed to add secret ... (22) Invalid argument", even though provisioning (librbd) accepts it.
+    /// </summary>
+    public string CleanUserKey => UserKey.Trim().Trim('"', '\'').Trim();
+
+    /// <summary>Returns why the key is not a valid cephx key, or null when it is.</summary>
+    public string? UserKeyProblem()
+    {
+        var key = CleanUserKey;
+        if (key.Length == 0) return "Ceph:UserKey is empty.";
+        byte[] raw;
+        try { raw = Convert.FromBase64String(key); }
+        catch (FormatException) { return "Ceph:UserKey is not valid base64. Use the output of `ceph auth get-key client.<user>` exactly."; }
+        // cephx key: u16 type (1 = AES), u32+u32 creation time, u16 secret length, secret.
+        if (raw.Length < 12 || BitConverter.ToUInt16(raw, 0) != 1 || BitConverter.ToUInt16(raw, 10) != raw.Length - 12)
+            return $"Ceph:UserKey ({key.Length} characters) is not a cephx key. Use the output of `ceph auth get-key client.<user>` " +
+                   "(usually 40 characters ending in ==), not the whole keyring entry.";
+        return null;
+    }
+
     public string StorageClassName { get; set; } = "ceph-rbd";
 
     /// <summary>RBD image features. "layering" works with every kernel; Ubuntu 24.04 also supports

@@ -348,7 +348,7 @@ public static class K3sScripts
               namespace: {{ns}}
             stringData:
               userID: {{Q(ceph.UserId)}}
-              userKey: {{Q(ceph.UserKey)}}
+              userKey: {{Q(ceph.CleanUserKey)}}
             ---
             apiVersion: storage.k8s.io/v1
             kind: StorageClass

@@ -55,6 +55,30 @@ public class ScriptSyntaxTests
         Assert.Contains("volumeNamePrefix: \"team-dev-\"", s);
     }
 
+    [Fact]
+    public void Ceph_user_key_is_cleaned_and_validated()
+    {
+        // Real cephx layout: type 1 (AES), created sec+nsec, secret length 16, 16-byte secret => 40 base64 chars.
+        var raw = new byte[28];
+        raw[0] = 1;
+        raw[10] = 16;
+        for (var i = 12; i < 28; i++) raw[i] = (byte)i;
+        var key = Convert.ToBase64String(raw);
+        Assert.Equal(40, key.Length);
+
+        var ok = new CephOptions { UserKey = $"\"{key}\"\r\n " };
+        Assert.Equal(key, ok.CleanUserKey);
+        Assert.Null(ok.UserKeyProblem());
+        Assert.Contains($"userKey: \"{key}\"", K3sScripts.InstallCephCsi(new CephOptions
+        {
+            ClusterId = "c", Monitors = ["m:6789"], UserKey = key + "\r",
+        }, "x", 1));
+
+        Assert.NotNull(new CephOptions { UserKey = "key = " + key }.UserKeyProblem());
+        Assert.NotNull(new CephOptions { UserKey = "AQBexample==" }.UserKeyProblem());
+        Assert.NotNull(new CephOptions { UserKey = "" }.UserKeyProblem());
+    }
+
     [Theory]
     [MemberData(nameof(Scripts))]
     public void Script_is_valid_bash(string name)
