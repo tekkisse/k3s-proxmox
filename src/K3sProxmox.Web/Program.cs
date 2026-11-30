@@ -24,6 +24,7 @@ var config = builder.Configuration;
 builder.Services.Configure<KeycloakOptions>(config.GetSection(KeycloakOptions.Section));
 builder.Services.Configure<ProxmoxOptions>(config.GetSection(ProxmoxOptions.Section));
 builder.Services.Configure<NetworkOptions>(config.GetSection(NetworkOptions.Section));
+builder.Services.Configure<CephOptions>(config.GetSection(CephOptions.Section));
 builder.Services.Configure<DnsOptions>(config.GetSection(DnsOptions.Section));
 builder.Services.Configure<ClusterDefaultsOptions>(config.GetSection(ClusterDefaultsOptions.Section));
 

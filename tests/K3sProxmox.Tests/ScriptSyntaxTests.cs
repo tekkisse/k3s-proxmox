@@ -10,10 +10,50 @@ public class ScriptSyntaxTests
     private static readonly ClusterInstallContext Ctx = new("team-dev", "team-dev.k8s.example.com", "v1.33.5+k3s1",
         "tok", "10.20.0.100", "10.20.0.200", "1.18.3", "9.1.0", "https://example.com/get-helm");
 
+    private static readonly CephOptions Ceph = new()
+    {
+        Enabled = true,
+        ClusterId = "0a1b2c3d-1111-2222-3333-444455556666",
+        Monitors = ["10.20.1.11:6789", "10.20.1.12:6789", "10.20.1.13:6789"],
+        UserKey = "AQBexample==",
+    };
+
+    private static readonly CephOptions CephNs = new()
+    {
+        Enabled = true,
+        ClusterId = Ceph.ClusterId,
+        Monitors = Ceph.Monitors,
+        UserKey = Ceph.UserKey,
+        RadosNamespace = "team",
+    };
+
     public static TheoryData<string> Scripts() => new()
     {
         "prepare", "server0", "server1", "agent", "helm", "cilium", "wait", "argocd", "apply", "drain", "list", "forget",
+        "prepare-ceph", "server0-ceph", "ceph", "ceph-ns", "release",
     };
+
+    [Fact]
+    public void Ceph_disables_local_storage_and_builds_valid_csi_config()
+    {
+        Assert.DoesNotContain("local-storage", K3sScripts.InstallFirstServer(Ctx, "n0", "10.20.0.100"));
+        Assert.Contains("  - local-storage", K3sScripts.InstallFirstServer(Ctx with { DisableLocalStorage = true }, "n0", "10.20.0.100"));
+
+        var s = K3sScripts.InstallCephCsi(CephNs, "team-dev", 2);
+        Assert.Contains("""
+              - clusterID: "0a1b2c3d-1111-2222-3333-444455556666"
+                monitors:
+                  - "10.20.1.11:6789"
+                  - "10.20.1.12:6789"
+                  - "10.20.1.13:6789"
+                rbd:
+                  radosNamespace: "team"
+            provisioner:
+              replicaCount: 2
+            """.Replace("\r\n", "\n"), s.Replace("\r\n", "\n"));
+        Assert.Contains("storageclass.kubernetes.io/is-default-class: \"true\"", s);
+        Assert.Contains("volumeNamePrefix: \"team-dev-\"", s);
+    }
 
     [Theory]
     [MemberData(nameof(Scripts))]
@@ -35,6 +75,11 @@ public class ScriptSyntaxTests
             "drain" => K3sScripts.DrainAndDeleteNode("a0"),
             "list" => K3sScripts.ListNodes(),
             "forget" => K3sScripts.ForgetNode("a0"),
+            "prepare-ceph" => K3sScripts.PrepareNode(ceph: true),
+            "server0-ceph" => K3sScripts.InstallFirstServer(Ctx with { DisableLocalStorage = true }, "n0", "10.20.0.100"),
+            "ceph" => K3sScripts.InstallCephCsi(Ceph, "team-dev", 2),
+            "ceph-ns" => K3sScripts.InstallCephCsi(CephNs, "c", 1),
+            "release" => K3sScripts.ReleaseVolumes(),
             _ => throw new ArgumentOutOfRangeException(nameof(name)),
         };
 

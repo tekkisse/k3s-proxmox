@@ -1,4 +1,5 @@
 using System.Text;
+using K3sProxmox.Web.Options;
 
 namespace K3sProxmox.Web.Services.Provisioning;
 
@@ -12,7 +13,8 @@ public record ClusterInstallContext(
     string IngressIp,
     string CiliumVersion,
     string ArgoCdChartVersion,
-    string HelmInstallScriptUrl)
+    string HelmInstallScriptUrl,
+    bool DisableLocalStorage = false)
 {
     public string ApiHost => $"api.{Fqdn}";
     public string ArgoCdHost => $"argocd.{Fqdn}";
@@ -26,7 +28,21 @@ public static class K3sScripts
 {
     private const string Kubeconfig = "export KUBECONFIG=/etc/rancher/k3s/k3s.yaml\nexport PATH=$PATH:/usr/local/bin\n";
 
-    public static string PrepareNode() => """
+    public static string PrepareNode(bool ceph = false) => PrepareNodeBase + (ceph ? "\n" + LoadRbdModule : "");
+
+    /// <summary>ceph-csi maps RBD images with the kernel client; the module may live in linux-modules-extra.</summary>
+    private const string LoadRbdModule = """
+        if ! modprobe rbd 2>/dev/null; then
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "linux-modules-extra-$(uname -r)"
+          modprobe rbd
+        fi
+        echo rbd > /etc/modules-load.d/rbd.conf
+        echo "rbd kernel module loaded"
+
+        """;
+
+    private const string PrepareNodeBase = """
         # Wait for cloud-init to finish (package installs, user creation, growpart)
         cloud-init status --wait >/dev/null 2>&1 || true
         swapoff -a || true
@@ -83,6 +99,9 @@ public static class K3sScripts
         sb.AppendLine("disable:");
         sb.AppendLine("  - traefik");
         sb.AppendLine("  - servicelb");
+        // k3s re-applies its local-path StorageClass (marked default) on every start, so with Ceph as the
+        // default class the bundled provisioner is disabled rather than just un-defaulted.
+        if (c.DisableLocalStorage) sb.AppendLine("  - local-storage");
         sb.AppendLine("write-kubeconfig-mode: \"0600\"");
         sb.AppendLine("EOF");
         sb.AppendLine($"curl -sSfL --retry 5 --retry-delay 3 --retry-all-errors https://get.k3s.io | INSTALL_K3S_VERSION='{c.K3sVersion}' sh -s - server");
@@ -269,6 +288,124 @@ public static class K3sScripts
     /// <summary>Prints one line per registered Kubernetes node: "&lt;name&gt; &lt;True|False|Unknown&gt;" (Ready condition).</summary>
     public static string ListNodes() => Kubeconfig + """
         kubectl get nodes -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}'
+        """;
+
+    public const string CephCsiNamespace = "ceph-csi-rbd";
+
+    /// <summary>
+    /// Installs ceph-csi (RBD) against the Proxmox Ceph cluster, creates the default StorageClass and proves it
+    /// works by provisioning (and deleting) a small test volume. Safe to run again.
+    /// </summary>
+    public static string InstallCephCsi(CephOptions ceph, string clusterName, int provisionerReplicas)
+    {
+        static string Q(string s) => System.Text.Json.JsonSerializer.Serialize(s); // JSON strings are valid YAML
+        var monitors = string.Join("\n", ceph.Monitors.Where(m => !string.IsNullOrWhiteSpace(m)).Select(m => $"      - {Q(m.Trim())}"));
+        var radosNs = string.IsNullOrWhiteSpace(ceph.RadosNamespace) ? "" : $"\n    rbd:\n      radosNamespace: {Q(ceph.RadosNamespace.Trim())}";
+        const string secret = "csi-rbd-secret";
+        const string ns = CephCsiNamespace;
+
+        return Kubeconfig + $$"""
+            helm repo add ceph-csi https://ceph.github.io/csi-charts --force-update >/dev/null
+            umask 077
+            cat > /root/ceph-csi-values.yaml <<'__VALUES_EOF__'
+            csiConfig:
+              - clusterID: {{Q(ceph.ClusterId)}}
+                monitors:
+            {{monitors}}{{radosNs}}
+            provisioner:
+              replicaCount: {{provisionerReplicas}}
+            __VALUES_EOF__
+            kubectl create namespace {{ns}} --dry-run=client -o yaml | kubectl apply -f -
+            cat <<'__MANIFEST_EOF__' | kubectl apply -f -
+            apiVersion: v1
+            kind: Secret
+            metadata:
+              name: {{secret}}
+              namespace: {{ns}}
+            stringData:
+              userID: {{Q(ceph.UserId)}}
+              userKey: {{Q(ceph.UserKey)}}
+            ---
+            apiVersion: storage.k8s.io/v1
+            kind: StorageClass
+            metadata:
+              name: {{Q(ceph.StorageClassName)}}
+              annotations:
+                storageclass.kubernetes.io/is-default-class: "true"
+            provisioner: rbd.csi.ceph.com
+            parameters:
+              clusterID: {{Q(ceph.ClusterId)}}
+              pool: {{Q(ceph.Pool)}}
+              imageFeatures: {{Q(ceph.ImageFeatures)}}
+              volumeNamePrefix: {{Q(clusterName + "-")}}
+              csi.storage.k8s.io/fstype: ext4
+              csi.storage.k8s.io/provisioner-secret-name: {{secret}}
+              csi.storage.k8s.io/provisioner-secret-namespace: {{ns}}
+              csi.storage.k8s.io/controller-expand-secret-name: {{secret}}
+              csi.storage.k8s.io/controller-expand-secret-namespace: {{ns}}
+              csi.storage.k8s.io/node-stage-secret-name: {{secret}}
+              csi.storage.k8s.io/node-stage-secret-namespace: {{ns}}
+            reclaimPolicy: {{ceph.ReclaimPolicy}}
+            allowVolumeExpansion: true
+            mountOptions:
+              - discard
+            __MANIFEST_EOF__
+            helm upgrade --install ceph-csi-rbd ceph-csi/ceph-csi-rbd --version '{{ceph.ChartVersion}}' \
+              --namespace {{ns}} -f /root/ceph-csi-values.yaml --wait --timeout 10m
+
+            # Prove the Ceph connection and credentials work with a throw-away volume.
+            kubectl -n {{ns}} delete pvc ceph-smoke-test --ignore-not-found --wait=true
+            cat <<'__PVC_EOF__' | kubectl apply -f -
+            apiVersion: v1
+            kind: PersistentVolumeClaim
+            metadata:
+              name: ceph-smoke-test
+              namespace: {{ns}}
+            spec:
+              accessModes: [ReadWriteOnce]
+              resources:
+                requests:
+                  storage: 1Gi
+            __PVC_EOF__
+            if ! kubectl -n {{ns}} wait --for=jsonpath='{.status.phase}'=Bound pvc/ceph-smoke-test --timeout=3m; then
+              {
+                kubectl -n {{ns}} describe pvc ceph-smoke-test | tail -n 15
+                kubectl -n {{ns}} logs deploy/ceph-csi-rbd-provisioner -c csi-rbdplugin --tail=20 2>/dev/null || true
+                echo "Ceph test volume was not provisioned: check monitors ({{string.Join(", ", ceph.Monitors)}}) are reachable from the VMs, and the pool/user/key"
+              } >&2
+              kubectl -n {{ns}} delete pvc ceph-smoke-test --wait=false || true
+              exit 1
+            fi
+            kubectl -n {{ns}} delete pvc ceph-smoke-test --wait=true --timeout=2m
+            kubectl get storageclass
+            echo "Ceph RBD storage ready (pool {{ceph.Pool}}, default class {{ceph.StorageClassName}})"
+            """;
+    }
+
+    /// <summary>
+    /// Before a cluster is destroyed: removes workloads and claims so ceph-csi deletes the RBD images instead of
+    /// leaving them orphaned in the pool. Best effort; prints any volumes that remain.
+    /// </summary>
+    public static string ReleaseVolumes() => Kubeconfig + $$"""
+        if ! kubectl get --raw=/readyz >/dev/null 2>&1; then echo "Kubernetes API not reachable; skipping volume cleanup"; exit 0; fi
+        if [ -z "$(kubectl get pv -o name 2>/dev/null)" ]; then echo "No persistent volumes"; exit 0; fi
+        # Stop Argo CD first so it does not recreate what is removed below.
+        kubectl delete namespace argocd --ignore-not-found --wait=true --timeout=3m || true
+        for ns in $(kubectl get ns -o jsonpath='{.items[*].metadata.name}'); do
+          case "$ns" in kube-system|kube-public|kube-node-lease|{{CephCsiNamespace}}) continue ;; esac
+          kubectl -n "$ns" delete all,pvc --all --wait=false >/dev/null 2>&1 || true
+        done
+        for i in $(seq 1 60); do
+          [ -z "$(kubectl get pv -o name 2>/dev/null)" ] && break
+          sleep 5
+        done
+        left=$(kubectl get pv -o custom-columns='PV:.metadata.name,IMAGE:.spec.csi.volumeAttributes.imageName,POLICY:.spec.persistentVolumeReclaimPolicy' --no-headers 2>/dev/null || true)
+        if [ -n "$left" ]; then
+          echo "WARNING: these volumes were not released; remove their RBD images by hand if needed:"
+          echo "$left"
+        else
+          echo "All persistent volumes released"
+        fi
         """;
 
     public static string DrainAndDeleteNode(string nodeName) => Kubeconfig + $"""

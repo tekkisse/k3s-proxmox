@@ -66,6 +66,46 @@ public class ProxmoxOptions
     public int TaskTimeoutSeconds { get; set; } = 900;
 }
 
+/// <summary>
+/// Persistent volumes on the Proxmox Ceph cluster via ceph-csi (RBD). When enabled, every new k3s cluster gets
+/// a default StorageClass backed by <see cref="Pool"/>, and k3s' local-path provisioner is disabled.
+/// </summary>
+public class CephOptions
+{
+    public const string Section = "Ceph";
+
+    public bool Enabled { get; set; }
+
+    /// <summary>Ceph cluster fsid (`ceph fsid` on a Proxmox node).</summary>
+    public string ClusterId { get; set; } = "";
+
+    /// <summary>Monitor addresses, e.g. "10.20.1.11:6789". Must be reachable from the VM network.</summary>
+    public List<string> Monitors { get; set; } = [];
+
+    /// <summary>RBD pool for Kubernetes volumes (create it dedicated to Kubernetes, not the VM disk pool).</summary>
+    public string Pool { get; set; } = "k8s";
+
+    /// <summary>Optional RADOS namespace inside the pool (must already exist).</summary>
+    public string? RadosNamespace { get; set; }
+
+    /// <summary>Ceph client name without the "client." prefix.</summary>
+    public string UserId { get; set; } = "kubernetes";
+
+    /// <summary>The client's cephx key (`ceph auth get-key client.kubernetes`).</summary>
+    public string UserKey { get; set; } = "";
+
+    public string StorageClassName { get; set; } = "ceph-rbd";
+
+    /// <summary>RBD image features. "layering" works with every kernel; Ubuntu 24.04 also supports
+    /// "layering,exclusive-lock,object-map,fast-diff,deep-flatten".</summary>
+    public string ImageFeatures { get; set; } = "layering";
+
+    public string ReclaimPolicy { get; set; } = "Delete";
+
+    /// <summary>ceph-csi-rbd Helm chart version (https://ceph.github.io/csi-charts).</summary>
+    public string ChartVersion { get; set; } = "3.18.2";
+}
+
 public class NetworkOptions
 {
     public const string Section = "Network";

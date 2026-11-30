@@ -22,6 +22,7 @@ Users can:
 | 4. VMs | Clones the cloud-init template (full clone), sets cores, memory, IP, SSH key and tags, grows the disk and starts the VM. VMs are spread across Proxmox hosts, up to 3 clones run at a time. |
 | 5. k3s | Installs the first server with embedded etcd (`cluster-init`) and no flannel, kube-proxy, traefik or servicelb. Additional servers then join one at a time, and agents join in parallel. |
 | 6. Cilium | Installs Cilium with Helm: kube-proxy replacement, L2 announcements, the Cilium ingress controller (default class `cilium`) and Hubble. A `CiliumLoadBalancerIPPool` pins the shared ingress service to the VIP. |
+| 6b. Storage | When `Ceph:Enabled`, installs ceph-csi (RBD) against the Proxmox Ceph cluster, creates the default StorageClass (`ceph-rbd`) and provisions a test volume to prove it works. k3s' local-path provisioner is disabled. |
 | 7. Argo CD | Installs the Helm chart with a generated admin password (bcrypt). Exposed at `http://argocd.<name>.<base>`. |
 | 8. GitOps | Creates the `workloads` Application (the user's repo, path recursed) and one Application per selected standard app. Repo credentials are stored as an Argo CD repository secret. |
 | 9. Kubeconfig | Reads `/etc/rancher/k3s/k3s.yaml`, rewrites it to `https://api.<name>.<base>:6443` and renames its entries after the cluster, then stores it encrypted. |
@@ -30,7 +31,8 @@ Users can:
 (`kubectl drain`), deletes them from Kubernetes, destroys their VMs and releases their IPs. Control-plane
 nodes are never removed by a resize.
 
-**Delete:** destroys all the VMs, removes the DNS records, releases the IPs and wipes the stored secrets. The
+**Delete:** with Ceph enabled, first removes the cluster's workloads and volume claims so ceph-csi deletes their
+RBD images (any it cannot release are listed in the log). Then it destroys all the VMs, removes the DNS records, releases the IPs and wipes the stored secrets. The
 cluster row and its operation history are kept for auditing.
 
 ### Execution model
@@ -116,6 +118,35 @@ Put the token id (`k3s-provisioner@pve!app`) and its secret into `Proxmox:TokenI
 * `Network:NodeRange*` addresses are handed to VMs through cloud-init (static).
 * `Network:VipRange*` addresses must be on the **same L2 segment** as the nodes. Cilium answers ARP for them.
 * Neither range may overlap your DHCP scope.
+
+### Ceph storage (optional)
+
+New clusters can use the Proxmox Ceph cluster for persistent volumes. Each cluster gets ceph-csi and a default
+StorageClass `ceph-rbd`. Volumes are RBD images in a dedicated pool, named `<cluster>-<uuid>`. One-off setup on
+any Proxmox node:
+
+```bash
+# Dedicated pool for Kubernetes volumes (keeps them apart from VM disks; not added as Proxmox storage)
+pveceph pool create k8s --application rbd
+
+# Ceph client restricted to that pool
+ceph auth get-or-create client.kubernetes mon 'profile rbd' osd 'profile rbd pool=k8s' mgr 'profile rbd pool=k8s'
+
+ceph fsid                          # -> Ceph:ClusterId
+ceph mon dump                      # monitor addresses -> Ceph:Monitors (use the v1 ip:6789 form)
+ceph auth get-key client.kubernetes  # -> Ceph:UserKey
+```
+
+* **Network:** the VMs mount volumes with the kernel RBD client, so every node VM must reach the Ceph
+  *public* network: the monitors (6789/3300) **and every OSD** (6800-7300). If Ceph's public network is a
+  separate storage VLAN, give the VMs a route to it (or a second NIC) first. The test volume created at install
+  time fails with a clear message if the monitors are unreachable.
+* Each node loads the `rbd` kernel module (installing `linux-modules-extra` if the image lacks it).
+* Applies to clusters **created** after enabling it. Existing clusters keep k3s local-path.
+* `Ceph:RadosNamespace` (optional, must already exist: `rbd namespace create k8s/<name>`) puts all volumes in a
+  RADOS namespace.
+* All clusters share the one Ceph client, so a cluster admin could in principle reach other clusters' images in
+  the pool. For strict isolation use a RADOS namespace and client per tenant.
 
 ### DNS
 

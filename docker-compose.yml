@@ -115,6 +115,16 @@ services:
       Proxmox__Bridge: ${PROXMOX_BRIDGE:-vmbr0}
       Proxmox__Pool: ${PROXMOX_POOL:-}
 
+      Ceph__Enabled: ${CEPH_ENABLED:-false}
+      Ceph__ClusterId: ${CEPH_CLUSTER_ID:-}
+      Ceph__Monitors__0: ${CEPH_MONITOR_1:-}
+      Ceph__Monitors__1: ${CEPH_MONITOR_2:-}
+      Ceph__Monitors__2: ${CEPH_MONITOR_3:-}
+      Ceph__Pool: ${CEPH_POOL:-k8s}
+      Ceph__UserId: ${CEPH_USER_ID:-kubernetes}
+      Ceph__UserKey: ${CEPH_USER_KEY:-}
+      Ceph__StorageClassName: ${CEPH_STORAGE_CLASS:-ceph-rbd}
+
       Network__Gateway: ${NETWORK_GATEWAY:-10.20.0.1}
       Network__PrefixLength: ${NETWORK_PREFIX_LENGTH:-24}
       Network__DnsServers__0: ${NETWORK_DNS_SERVER_1:-10.20.0.53}

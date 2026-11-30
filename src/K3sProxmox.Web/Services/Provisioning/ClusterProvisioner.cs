@@ -23,11 +23,13 @@ public class ClusterProvisioner(
     OperationCancellation cancellation,
     IOptions<ProxmoxOptions> proxmoxOptions,
     IOptions<NetworkOptions> networkOptions,
+    IOptions<CephOptions> cephOptions,
     IOptions<ClusterDefaultsOptions> clusterOptions,
     ILogger<ClusterProvisioner> logger)
 {
     private readonly ProxmoxOptions _pve = proxmoxOptions.Value;
     private readonly NetworkOptions _net = networkOptions.Value;
+    private readonly CephOptions _ceph = cephOptions.Value;
     private readonly ClusterDefaultsOptions _defaults = clusterOptions.Value;
 
     private const int VmParallelism = 3;
@@ -91,6 +93,10 @@ public class ClusterProvisioner(
         cluster.Status = ClusterStatus.Provisioning;
         await db.SaveChangesAsync(ct);
 
+        if (_ceph.Enabled && (string.IsNullOrWhiteSpace(_ceph.ClusterId) || string.IsNullOrWhiteSpace(_ceph.UserKey) ||
+                              !_ceph.Monitors.Any(m => !string.IsNullOrWhiteSpace(m))))
+            throw new InvalidOperationException("Ceph:Enabled is true but Ceph:ClusterId, Ceph:Monitors or Ceph:UserKey is not set.");
+
         await EnsureSecretsAsync(cluster, ct);
 
         if (cluster.IngressIp is null)
@@ -119,7 +125,7 @@ public class ClusterProvisioner(
         {
             var target = Target(cluster, n);
             await ssh.WaitForSshAsync(target, TimeSpan.FromMinutes(10), log, ct);
-            await ssh.RunScriptAsync(target, "Preparing node", K3sScripts.PrepareNode(), log, ct);
+            await ssh.RunScriptAsync(target, "Preparing node", K3sScripts.PrepareNode(_ceph.Enabled), log, ct);
         }, ct);
 
         await ssh.RunScriptAsync(Target(cluster, first), "Installing k3s (first server)",
@@ -140,6 +146,15 @@ public class ClusterProvisioner(
             K3sScripts.WaitForNodesReady(allNodes.Select(n => n.Name)), log, ct);
         foreach (var n in allNodes) n.Status = NodeStatus.Ready;
         await db.SaveChangesAsync(ct);
+
+        // Default storage on the Proxmox Ceph cluster, before anything that may claim volumes.
+        if (_ceph.Enabled)
+        {
+            log($"Installing ceph-csi: pool {_ceph.Pool}, default StorageClass {_ceph.StorageClassName}");
+            await ssh.RunScriptAsync(Target(cluster, first), "Installing Ceph RBD storage",
+                K3sScripts.InstallCephCsi(_ceph, cluster.Name, Math.Min(2, allNodes.Count)), log, ct,
+                timeout: TimeSpan.FromMinutes(20));
+        }
 
         // Argo CD with a generated admin password we keep for the user
         var argoPassword = secrets.Unprotect(cluster.ArgoCdPasswordProtected);
@@ -289,7 +304,7 @@ public class ClusterProvisioner(
             {
                 var target = Target(cluster, n);
                 await ssh.WaitForSshAsync(target, TimeSpan.FromMinutes(10), log, ct);
-                await ssh.RunScriptAsync(target, "Preparing node", K3sScripts.PrepareNode(), log, ct);
+                await ssh.RunScriptAsync(target, "Preparing node", K3sScripts.PrepareNode(_ceph.Enabled), log, ct);
                 await ssh.RunScriptAsync(target, "Joining k3s agent", K3sScripts.InstallAgent(ctx, n.Name, n.IpAddress!), log, ct,
                     timeout: TimeSpan.FromMinutes(10));
             }, ct);
@@ -335,6 +350,23 @@ public class ClusterProvisioner(
     {
         cluster.Status = ClusterStatus.Deleting;
         await db.SaveChangesAsync(ct);
+
+        // Let ceph-csi delete the cluster's RBD images while the cluster still exists; destroying the VMs
+        // first would leave them orphaned in the pool. Best effort: a broken cluster must still be deletable.
+        var first = cluster.Nodes.FirstOrDefault(n => n.Role == NodeRole.Server && n.Ordinal == 0);
+        if (_ceph.Enabled && first?.IpAddress is not null && first.VmId is not null && cluster.SshPrivateKeyProtected is not null)
+        {
+            try
+            {
+                await ssh.RunScriptAsync(Target(cluster, first), "Releasing persistent volumes", K3sScripts.ReleaseVolumes(),
+                    log, ct, timeout: TimeSpan.FromMinutes(10));
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                log($"Could not release persistent volumes ({ex.Message}); RBD images named '{cluster.Name}-*' " +
+                    $"may remain in pool {_ceph.Pool}");
+            }
+        }
 
         foreach (var n in cluster.Nodes.OrderByDescending(n => n.Role).ThenByDescending(n => n.Ordinal).ToList())
             await RemoveNodeAsync(n, log, ct);
@@ -483,7 +515,8 @@ public class ClusterProvisioner(
             IngressIp: c.IngressIp!,
             CiliumVersion: _defaults.CiliumVersion,
             ArgoCdChartVersion: _defaults.ArgoCdChartVersion,
-            HelmInstallScriptUrl: _defaults.HelmInstallScriptUrl);
+            HelmInstallScriptUrl: _defaults.HelmInstallScriptUrl,
+            DisableLocalStorage: _ceph.Enabled);
     }
 
     private SshTarget Target(Cluster c, ClusterNode n) =>
