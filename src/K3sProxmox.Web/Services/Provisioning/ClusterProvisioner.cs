@@ -360,8 +360,8 @@ public class ClusterProvisioner(
         {
             try
             {
-                await ssh.RunScriptAsync(Target(cluster, first), "Releasing persistent volumes", K3sScripts.ReleaseVolumes(),
-                    log, ct, timeout: TimeSpan.FromMinutes(10));
+                await ssh.RunScriptAsync(Target(cluster, first), "Releasing persistent volumes (can take a few minutes)", K3sScripts.ReleaseVolumes(),
+                    log, ct, timeout: TimeSpan.FromMinutes(8));
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {

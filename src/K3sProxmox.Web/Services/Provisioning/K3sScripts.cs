@@ -504,19 +504,33 @@ public static class K3sScripts
     /// leaving them orphaned in the pool. Best effort; prints any volumes that remain.
     /// </summary>
     public static string ReleaseVolumes() => Kubeconfig + $$"""
-        if ! kubectl get --raw=/readyz >/dev/null 2>&1; then echo "Kubernetes API not reachable; skipping volume cleanup"; exit 0; fi
-        if [ -z "$(kubectl get pv -o name 2>/dev/null)" ]; then echo "No persistent volumes"; exit 0; fi
-        # Stop Argo CD first so it does not recreate what is removed below.
-        kubectl delete namespace argocd --ignore-not-found --wait=true --timeout=3m || true
-        for ns in $(kubectl get ns -o jsonpath='{.items[*].metadata.name}'); do
-          case "$ns" in kube-system|kube-public|kube-node-lease|{{CephCsiNamespace}}) continue ;; esac
-          kubectl -n "$ns" delete all,pvc --all --wait=false >/dev/null 2>&1 || true
+        k() { kubectl --request-timeout=20s "$@"; }
+        if ! k get --raw=/readyz >/dev/null 2>&1; then echo "Kubernetes API not reachable; skipping volume cleanup"; exit 0; fi
+        if [ -z "$(k get pv -o name 2>/dev/null)" ]; then echo "No persistent volumes"; exit 0; fi
+        echo "$(k get pv --no-headers 2>/dev/null | wc -l) persistent volume(s) to release"
+
+        # Stop Argo CD without cascading: drop the Applications' finalizers (only the Argo CD controller could clear
+        # them) and scale it to zero, so it neither blocks nor recreates what is removed below.
+        for app in $(k -n argocd get applications.argoproj.io -o name 2>/dev/null); do
+          k -n argocd patch "$app" --type=json -p '[{"op":"remove","path":"/metadata/finalizers"}]' >/dev/null 2>&1 || true
         done
-        for i in $(seq 1 60); do
-          [ -z "$(kubectl get pv -o name 2>/dev/null)" ] && break
+        k -n argocd scale deploy,statefulset --all --replicas=0 >/dev/null 2>&1 || true
+
+        # Delete whole namespaces, so operators (e.g. CloudNativePG) go with the pods they would otherwise recreate.
+        # Once the pods are gone their claims are deleted and ceph-csi removes the RBD images.
+        for ns in $(k get ns -o jsonpath='{.items[*].metadata.name}'); do
+          case "$ns" in kube-system|kube-public|kube-node-lease|default|{{CephCsiNamespace}}) continue ;; esac
+          k delete namespace "$ns" --wait=false >/dev/null 2>&1 || true
+        done
+        k -n default delete all,pvc --all --wait=false >/dev/null 2>&1 || true
+
+        for i in $(seq 1 48); do
+          n=$(k get pv --no-headers 2>/dev/null | wc -l)
+          [ "$n" -eq 0 ] && break
+          [ $((i % 6)) -eq 0 ] && echo "  $n volume(s) still being released..."
           sleep 5
         done
-        left=$(kubectl get pv -o custom-columns='PV:.metadata.name,IMAGE:.spec.csi.volumeAttributes.imageName,POLICY:.spec.persistentVolumeReclaimPolicy' --no-headers 2>/dev/null || true)
+        left=$(k get pv -o custom-columns='PV:.metadata.name,IMAGE:.spec.csi.volumeAttributes.imageName,POLICY:.spec.persistentVolumeReclaimPolicy' --no-headers 2>/dev/null || true)
         if [ -n "$left" ]; then
           echo "WARNING: these volumes were not released; remove their RBD images by hand if needed:"
           echo "$left"
