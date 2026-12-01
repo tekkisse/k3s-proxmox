@@ -1,7 +1,7 @@
 {
   "realm": "platform",
   "enabled": true,
-  "sslRequired": "external",
+  "sslRequired": "none",
   "roles": {
     "realm": [
       { "name": "k3s-user", "description": "May request and manage own k3s clusters" },

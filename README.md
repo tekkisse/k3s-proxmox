@@ -247,34 +247,19 @@ Create a confidential OIDC client (standard flow, PKCE S256) with the redirect U
 `k3s-user` and `k3s-admin` realm roles (or client roles on this client). [`deploy/keycloak/platform-realm.json`](deploy/keycloak/platform-realm.json)
 is a working example.
 
-### HTTPS
+### Plain HTTP
 
-Keycloak accepts plain HTTP only from private addresses (localhost, 10/8, 172.16/12, 192.168/16). Browsers on any
-other address, including NetBird/Tailscale `100.64.0.0/10` IPs, get **"HTTPS required"**. The compose stack
-includes a Caddy proxy that serves Keycloak on `https://<PUBLIC_HOST>:8443` and the app on
-`https://<PUBLIC_HOST>:8444`. In `.env`:
-
-```
-PUBLIC_HOST=100.119.156.84                       # the one name or IP browsers use
-KEYCLOAK_PUBLIC_URL=https://100.119.156.84:8443
-APP_PUBLIC_URL=https://100.119.156.84:8444
-```
-
-Then `docker compose up -d` (Keycloak is recreated and re-imports the realm with the new redirect URL).
-
-Internal names and IPs can't get certificates from a public CA, so Caddy issues them from its own CA, kept in
-the `caddydata` volume. Trust its root once on each machine that uses the app:
+The example realm sets `"sslRequired": "none"`, so Keycloak allows logins over plain HTTP from any address,
+including NetBird `100.x` IPs (with the default `external` it refuses non-private addresses with "HTTPS required").
+NetBird traffic is encrypted by WireGuard, but on the LAN passwords and tokens travel unencrypted: put Keycloak and
+the app behind an HTTPS proxy and set it back to `external` for production. The realm file is only imported when
+Keycloak creates the realm. With the compose stack that happens whenever the Keycloak container is recreated,
+because it runs in dev mode and keeps no data. To change a running Keycloak without recreating it:
 
 ```bash
-docker compose cp proxy:/data/caddy/pki/authorities/local/root.crt caddy-root.crt
+docker compose exec keycloak /opt/keycloak/bin/kcadm.sh config credentials --server http://localhost:8080 --realm master --user admin --password admin
+docker compose exec keycloak /opt/keycloak/bin/kcadm.sh update realms/platform -s sslRequired=NONE
 ```
-
-* Windows: `Import-Certificate -FilePath caddy-root.crt -CertStoreLocation Cert:\LocalMachine\Root` (admin PowerShell)
-* macOS: `sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain caddy-root.crt`
-* Firefox uses its own store: Settings > Privacy & Security > Certificates > Import.
-
-Only `PUBLIC_HOST` gets a certificate, and Keycloak issues tokens for exactly `KEYCLOAK_PUBLIC_URL`, so everyone
-must use that address. The plain-HTTP ports 8080/8081 still work from private addresses.
 
 ## Configuration
 

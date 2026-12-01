@@ -41,8 +41,6 @@ services:
       APP_PUBLIC_URL: ${APP_PUBLIC_URL:-http://localhost:8081}
       KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
       KC_HEALTH_ENABLED: "true"
-      # Trust X-Forwarded-* from the Caddy proxy so requests arriving over HTTPS are treated as secure.
-      KC_PROXY_HEADERS: xforwarded
     ports:
       - "8080:8080"
     volumes:
@@ -155,24 +153,6 @@ services:
       retries: 12
       start_period: 20s
 
-  # HTTPS reverse proxy: https://PUBLIC_HOST:8443 -> Keycloak, https://PUBLIC_HOST:8444 -> app.
-  # Set KEYCLOAK_PUBLIC_URL / APP_PUBLIC_URL to those https URLs (see README "HTTPS").
-  proxy:
-    image: caddy:2.10
-    depends_on:
-      - keycloak
-      - app
-    environment:
-      PUBLIC_HOST: ${PUBLIC_HOST:-localhost}
-    ports:
-      - "8443:8443"
-      - "8444:8444"
-    volumes:
-      - ./deploy/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
-      - caddydata:/data   # keeps the CA, so browsers trust it only once
-    restart: unless-stopped
-
 volumes:
   pgdata:
   pdnsdata:
-  caddydata:
