@@ -247,6 +247,35 @@ Create a confidential OIDC client (standard flow, PKCE S256) with the redirect U
 `k3s-user` and `k3s-admin` realm roles (or client roles on this client). [`deploy/keycloak/platform-realm.json`](deploy/keycloak/platform-realm.json)
 is a working example.
 
+### HTTPS
+
+Keycloak accepts plain HTTP only from private addresses (localhost, 10/8, 172.16/12, 192.168/16). Browsers on any
+other address, including NetBird/Tailscale `100.64.0.0/10` IPs, get **"HTTPS required"**. The compose stack
+includes a Caddy proxy that serves Keycloak on `https://<PUBLIC_HOST>:8443` and the app on
+`https://<PUBLIC_HOST>:8444`. In `.env`:
+
+```
+PUBLIC_HOST=100.119.156.84                       # the one name or IP browsers use
+KEYCLOAK_PUBLIC_URL=https://100.119.156.84:8443
+APP_PUBLIC_URL=https://100.119.156.84:8444
+```
+
+Then `docker compose up -d` (Keycloak is recreated and re-imports the realm with the new redirect URL).
+
+Internal names and IPs can't get certificates from a public CA, so Caddy issues them from its own CA, kept in
+the `caddydata` volume. Trust its root once on each machine that uses the app:
+
+```bash
+docker compose cp proxy:/data/caddy/pki/authorities/local/root.crt caddy-root.crt
+```
+
+* Windows: `Import-Certificate -FilePath caddy-root.crt -CertStoreLocation Cert:\LocalMachine\Root` (admin PowerShell)
+* macOS: `sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain caddy-root.crt`
+* Firefox uses its own store: Settings > Privacy & Security > Certificates > Import.
+
+Only `PUBLIC_HOST` gets a certificate, and Keycloak issues tokens for exactly `KEYCLOAK_PUBLIC_URL`, so everyone
+must use that address. The plain-HTTP ports 8080/8081 still work from private addresses.
+
 ## Configuration
 
 Everything is in [`appsettings.json`](src/K3sProxmox.Web/appsettings.json) and can be overridden with

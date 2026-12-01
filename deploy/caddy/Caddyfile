@@ -1,0 +1,17 @@
+# HTTPS in front of Keycloak and the app. PUBLIC_HOST (from .env) is the one name or IP browsers use,
+# e.g. 100.119.156.84 or k3s.tetre.dareuk. Certificates come from Caddy's own CA (no public CA can issue for
+# internal names/IPs); trust its root once per machine, see README "HTTPS".
+{
+	local_certs
+	skip_install_trust
+}
+
+# Keycloak (KEYCLOAK_PUBLIC_URL=https://PUBLIC_HOST:8443)
+https://{$PUBLIC_HOST}:8443 {
+	reverse_proxy keycloak:8080
+}
+
+# The app (APP_PUBLIC_URL=https://PUBLIC_HOST:8444)
+https://{$PUBLIC_HOST}:8444 {
+	reverse_proxy app:8080
+}
