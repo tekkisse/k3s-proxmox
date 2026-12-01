@@ -72,6 +72,59 @@ public static class K3sScripts
     private const string PrepareNodeBase = """
         # Wait for cloud-init to finish (package installs, user creation, growpart)
         cloud-init status --wait >/dev/null 2>&1 || true
+        # Container AppArmor profile. containerd generates cri-containerd.apparmor.d only if no profile of that name is
+        # loaded, so pre-load its default (containerd 2.1 contrib/apparmor) plus rules for the stacked label
+        # "cri-containerd.apparmor.d//&unconfined" that AppArmor 5 (Ubuntu 26.04) gives some container processes.
+        # Without them processes in one container can't signal each other (PostgreSQL loops on
+        # "could not signal for checkpoint: Permission denied").
+        if [ "$(cat /sys/module/apparmor/parameters/enabled 2>/dev/null)" = "Y" ] && command -v apparmor_parser >/dev/null; then
+          cat > /etc/apparmor.d/cri-containerd.apparmor.d <<'__AA_EOF__'
+        include if exists <tunables/global>
+
+        profile cri-containerd.apparmor.d flags=(attach_disconnected,mediate_deleted) {
+          include if exists <abstractions/base>
+
+          network,
+          capability,
+          file,
+          umount,
+          signal (receive) peer=unconfined,
+          signal (receive) peer=runc,
+          signal (receive) peer=crun,
+          signal (send,receive) peer=cri-containerd.apparmor.d,
+          signal (send,receive) peer="cri-containerd.apparmor.d//&unconfined",
+
+          deny @{PROC}/* w,
+          deny @{PROC}/{[^1-9],[^1-9][^0-9],[^1-9s][^0-9y][^0-9s],[^1-9][^0-9][^0-9][^0-9]*}/** w,
+          deny @{PROC}/sys/[^k]** w,
+          deny @{PROC}/sys/kernel/{?,??,[^s][^h][^m]**} w,
+          deny @{PROC}/sysrq-trigger rwklx,
+          deny @{PROC}/mem rwklx,
+          deny @{PROC}/kmem rwklx,
+          deny @{PROC}/kcore rwklx,
+
+          deny mount,
+
+          deny /sys/[^f]*/** wklx,
+          deny /sys/f[^s]*/** wklx,
+          deny /sys/fs/[^c]*/** wklx,
+          deny /sys/fs/c[^g]*/** wklx,
+          deny /sys/fs/cg[^r]*/** wklx,
+          deny /sys/firmware/** rwklx,
+          deny /sys/devices/virtual/powercap/** rwklx,
+          deny /sys/kernel/security/** rwklx,
+
+          ptrace (trace,tracedby,read,readby) peer=cri-containerd.apparmor.d,
+          ptrace (trace,tracedby,read,readby) peer="cri-containerd.apparmor.d//&unconfined",
+        }
+        __AA_EOF__
+          if apparmor_parser -r -W /etc/apparmor.d/cri-containerd.apparmor.d 2>/tmp/aa.err; then
+            echo "container AppArmor profile loaded"
+          else
+            echo "WARNING: could not load container AppArmor profile, containerd will use its own: $(cat /tmp/aa.err)"
+            rm -f /etc/apparmor.d/cri-containerd.apparmor.d
+          fi
+        fi
         swapoff -a || true
         sed -i '/\sswap\s/s/^/#/' /etc/fstab || true
         systemctl disable --now ufw >/dev/null 2>&1 || true
